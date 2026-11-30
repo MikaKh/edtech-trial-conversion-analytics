@@ -97,3 +97,54 @@ SELECT
 FROM conversion_timing
 GROUP BY conversion_window
 ORDER BY conversion_window;
+
+-- Query 4: Product Mix & Unit Economics by Behavioral Segment
+WITH user_segments AS (
+    SELECT 
+        u.user_id,
+        u.language,
+        CASE 
+            WHEN MAX(CASE WHEN e.event_name = 'lesson_exercise_completed' THEN 1 ELSE 0 END) = 1 
+             AND MAX(CASE WHEN e.event_name = 'platform_revisit_24h' THEN 1 ELSE 0 END) = 1 
+            THEN 'High Intent'
+            WHEN MAX(CASE WHEN e.event_name = 'lesson_exercise_completed' THEN 1 ELSE 0 END) = 1 
+              OR MAX(CASE WHEN e.event_name = 'platform_revisit_24h' THEN 1 ELSE 0 END) = 1 
+            THEN 'Medium Intent'
+            ELSE 'At Risk'
+        END AS lead_segment
+    FROM users u
+    JOIN product_events e ON u.user_id = e.user_id
+    GROUP BY u.user_id, u.language
+    HAVING MAX(CASE WHEN e.event_name = 'trial_attended' THEN 1 ELSE 0 END) = 1
+),
+categorized_sales AS (
+    SELECT 
+        us.lead_segment,
+        s.plan_type,
+        s.amount_usd,
+        CASE 
+            WHEN s.plan_type LIKE '%self%' THEN 'Self-Paced (High Margin ~85%)'
+            WHEN s.plan_type LIKE '%club%' THEN 'Speaking Club (~65%)'
+            WHEN s.plan_type LIKE '%group%' THEN 'Mini-Group (~60%)'
+            ELSE '1-on-1 Tutoring (~45%)'
+        END AS product_category,
+        -- Estimated gross margin per transaction based on teacher payout structure
+        CASE 
+            WHEN s.plan_type LIKE '%self%' THEN s.amount_usd * 0.85
+            WHEN s.plan_type LIKE '%club%' THEN s.amount_usd * 0.65
+            WHEN s.plan_type LIKE '%group%' THEN s.amount_usd * 0.60
+            ELSE s.amount_usd * 0.45
+        END AS est_gross_profit_usd
+    FROM user_segments us
+    JOIN subscriptions s ON us.user_id = s.user_id
+)
+SELECT 
+    lead_segment,
+    product_category,
+    COUNT(*) AS orders_count,
+    ROUND(100.0 * COUNT(*) / SUM(COUNT(*)) OVER(PARTITION BY lead_segment), 1) AS share_within_segment_pct,
+    SUM(amount_usd) AS gross_revenue_usd,
+    ROUND(SUM(est_gross_profit_usd), 2) AS est_gross_profit_usd
+FROM categorized_sales
+GROUP BY lead_segment, product_category
+ORDER BY lead_segment, gross_revenue_usd DESC;
